@@ -1,0 +1,31 @@
+#!/bin/sh
+# Toggle voxtype between English (Cohere Transcribe) and a second language (Whisper large-v3).
+# The second language is `language` under [whisper] in voxtype's config.toml; Latvian (lv) is the example.
+set -eu
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/config.toml"
+engine=$(sed -n 's/^engine = "\([^"]*\)"$/\1/p' "$cfg" | head -n1)
+
+if [ "$engine" = "cohere" ]; then
+  voxtype config select-model whisper large-v3 >/dev/null
+  lang=$(sed -n '/^\[whisper\]/,/^\[[a-z]/s/^language = "\([^"]*\)".*/\1/p' "$cfg" | head -n1 | tr '[:lower:]' '[:upper:]')
+  title="Dictation: ${lang:-second language}"
+  body="Whisper large-v3 · Ctrl+Space to dictate"
+else
+  voxtype config select-model cohere cohere-transcribe-03-2026-Q4_K_M.gguf >/dev/null
+  voxtype config set cohere.language en >/dev/null
+  title="Dictation: English"
+  body="Cohere Transcribe · EN — Ctrl+Space to dictate"
+fi
+
+systemctl --user restart voxtype.service
+# Type=simple returns before the daemon opens its socket.
+i=0
+while [ "$i" -lt 25 ]; do
+  voxtype status >/dev/null 2>&1 && break
+  sleep 0.2
+  i=$((i + 1))
+done
+
+notify-send -a Voxtype -i audio-input-microphone \
+  -h string:x-canonical-private-synchronous:voxtype-lang \
+  "$title" "$body" || true

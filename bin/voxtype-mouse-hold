@@ -1,0 +1,244 @@
+#!/usr/bin/env python3
+"""The mouse's buttons, the Escape key and a held Ctrl, for dictation. Run by the user service
+voxtype-mouse-hold.
+
+The speed button: the press itself starts or stops a recording, because the mouse sends Ctrl+Space
+from its own memory. This adds the release, which after a long press ends the recording, and the
+second of two quick presses, which hands over to voxtype-send.
+
+Every click and turn of the wheel is noted, so that voxtype-stop-if-recording does not take Ctrl+click
+for a tap. While a dictation is recording or transcribing: a double right click cancels it, a double left click
+finishes it to the clipboard only, Escape cancels it and the keypad's Del copies it (both are
+voxtype-escape's, bound only meanwhile).
+
+Ctrl tapped (voxtype-stop-if-recording), then pressed again and held: it dictates until you let go.
+While the left Alt is down it writes since when, for voxtype-send: COSMIC binds a lone tap of
+Alt but cannot tell left from right. COSMIC shows XWayland the modifier keys, and only those (its
+xwayland_eavesdropping setting).
+"""
+import ctypes
+import glob
+import os
+import select
+import struct
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+HOLD_SECONDS = 0.5  # a shorter press is a click: the recording goes on until the next one
+CTRL_HOLD_SECONDS = 0.3  # Ctrl's second press held this long dictates until it is let go
+CTRL_KEYS = (37, 105)  # left and right Ctrl, as X keycodes
+LEFT_KEYS = {64: "alt-down"}  # the left Alt: voxtype-send reads this file
+DOUBLE_SECONDS = 0.5  # two presses this close together are a double click
+DRIFT = 60  # how far the pointer may move, in the mouse's own counts, between the clicks of a double click
+LEFT, RIGHT = 1, 2  # their bits in the pointer channel's reports
+POINTER = "00"  # the USB interface that reports the pointer; the other one has the speed button
+FRESH_SECONDS = 0.3  # voxtype has changed its state file this soon after a press
+MOUSE = "000003F0:00000F8F"  # HyperX Pulsefire Haste, wired
+PRESS, RELEASE = b"\x05\x04\x55\x01", b"\x05\x04\x55\x00"  # the speed button's reports
+HERE = os.path.dirname(os.path.realpath(__file__))
+SEND = os.path.join(HERE, "voxtype-send")
+CANCEL = os.path.join(HERE, "voxtype-cancel")
+ESCAPE = os.path.join(HERE, "voxtype-escape")
+STATE = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "voxtype", "state")
+USED = os.path.join(os.path.dirname(STATE), "pointer-used")  # touched at every click and wheel turn
+TAP = os.path.join(os.path.dirname(STATE), "ctrl-tap")  # when the last lone tap of Ctrl came, in ms
+HELD = os.path.join(os.path.dirname(STATE), "ctrl-held")  # fresh while Ctrl is held to dictate
+
+
+def button(report, now, down_at):
+    """(down_at, seconds held); the seconds only on the report that lets the button go."""
+    if report.startswith(PRESS):
+        return now, None
+    if report.startswith(RELEASE) and down_at is not None:
+        return None, now - down_at
+    return down_at, None
+
+
+def starts_recording():
+    """Whether this press starts a recording, asked before or just after voxtype has acted on it."""
+    try:
+        with open(STATE) as file:
+            state = file.read().strip()
+        fresh = time.time() - os.path.getmtime(STATE) <= FRESH_SECONDS
+    except OSError:
+        return False
+    return state == "idle" or (state == "recording" and fresh)
+
+
+def dictating():
+    try:
+        with open(STATE) as file:
+            return file.read().strip() in ("recording", "transcribing")
+    except OSError:
+        return False
+
+
+def follows_tap(pressed):
+    """Whether Ctrl, pressed at `pressed`, came right after a tap and with the mouse left alone.
+    A tap that finished a recording is written as "<ms> stop": no number, so no hold follows it."""
+    try:
+        with open(TAP) as file:
+            gap = pressed - int(file.read()) / 1000
+    except (OSError, ValueError):
+        return False
+    used = os.path.getmtime(USED) if os.path.exists(USED) else 0.0
+    return 0 <= gap <= DOUBLE_SECONDS and used < pressed
+
+
+class CtrlHold:
+    def __init__(self):
+        self.pressed, self.holding = None, False
+
+    def step(self, down, now):
+        """What to ask of voxtype after this look at Ctrl: "start", "stop" or None."""
+        if not down:
+            held, self.pressed, self.holding = self.holding, None, False
+            return "stop" if held else None
+        if self.pressed is None:
+            self.pressed = now
+        elif not self.holding and now - self.pressed >= CTRL_HOLD_SECONDS:
+            if follows_tap(self.pressed) and not dictating():
+                self.holding = True
+                return "start"
+        return None
+
+
+def note_left(down, since, now):
+    """For as long as the left Alt is down, write down since when."""
+    for key, name in LEFT_KEYS.items():
+        if not down(key):
+            since.pop(key, None)
+            continue
+        try:
+            with open(os.path.join(os.path.dirname(STATE), name), "w") as file:
+                file.write(str(since.setdefault(key, now)))
+        except OSError:  # voxtype is not running: there is nothing a tap could do
+            pass
+
+
+# shortcut: looks at the keys 50 times a second; listen for XInput2 raw events if that ever shows in top
+def watch_keys(wait=0.02):
+    x = ctypes.CDLL("libX11.so.6")
+    x.XOpenDisplay.restype = ctypes.c_void_p
+    x.XOpenDisplay.argtypes = [ctypes.c_char_p]
+    x.XQueryKeymap.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    display = x.XOpenDisplay(None)
+    while not display:
+        print("no X display yet: Ctrl and Alt are not watched", flush=True)
+        time.sleep(30)
+        display = x.XOpenDisplay(None)
+    print("watching Ctrl and left Alt", flush=True)
+    hold, since, keys = CtrlHold(), {}, ctypes.create_string_buffer(32)
+    down = lambda key: keys.raw[key // 8] & 1 << key % 8
+    while True:
+        x.XQueryKeymap(display, keys)
+        note_left(down, since, time.time())
+        asked = hold.step(any(map(down, CTRL_KEYS)), time.time())
+        if hold.holding or asked:
+            Path(HELD).touch()  # voxtype-stop-if-recording takes this release for no tap
+        if asked:
+            print(f"Ctrl held: {asked}", flush=True)
+            subprocess.run(["voxtype", "record", asked])
+        time.sleep(wait)
+
+
+class DoubleClick:
+    def __init__(self):
+        self.buttons, self.travel, self.first = 0, 0, {}
+
+    def read(self, report, now):
+        """The button whose double click this pointer report completes, or 0."""
+        x, y = struct.unpack_from("<hh", report, 4)
+        self.travel += abs(x) + abs(y)
+        pressed, self.buttons = report[0] & ~self.buttons, report[0]
+        for bit in (LEFT, RIGHT):
+            if pressed & bit:
+                at, travel = self.first.pop(bit, (0.0, 0))
+                if now - at < DOUBLE_SECONDS and self.travel - travel <= DRIFT:
+                    return bit
+                self.first[bit] = now, self.travel
+        return 0
+
+
+def keep_escape(wait=0.1):
+    """Escape and the keypad's Del are bound to voxtype-escape exactly while a dictation runs."""
+    bound = None
+    while True:
+        running = dictating()
+        if running != bound:
+            subprocess.run([ESCAPE, "on" if running else "off"])
+            bound = running
+        time.sleep(wait)
+
+
+def open_mouse():
+    """{fd: USB interface number} of the mouse's channels we may read."""
+    fds = {}
+    for node in glob.glob("/sys/class/hidraw/hidraw*"):
+        try:
+            with open(node + "/device/uevent") as uevent:
+                if MOUSE not in uevent.read():
+                    continue
+            with open(os.path.realpath(node + "/device") + "/../bInterfaceNumber") as number:
+                interface = number.read().strip()
+            fds[os.open("/dev/" + os.path.basename(node), os.O_RDONLY)] = interface
+        except OSError:  # one of the mouse's other channels, which we may not read
+            continue
+    return fds
+
+
+def watch(fds):
+    down_at, first, discard = None, 0.0, []  # first: when a press that may be doubled came
+    clicks = DoubleClick()
+    while True:
+        for fd in select.select(list(fds), [], [])[0]:
+            report = os.read(fd, 64)
+            if not report:
+                return
+            if fds[fd] == POINTER:
+                if report[0] & ~clicks.buttons or report[3]:  # a button going down, or the wheel
+                    Path(USED).touch()
+                bit = clicks.read(report, time.monotonic())
+                if bit and dictating():
+                    print("double right click: cancel" if bit == RIGHT else "double left click: copy", flush=True)
+                    subprocess.Popen([CANCEL] if bit == RIGHT else [SEND, "--copy"])
+                continue
+            if report.startswith(PRESS):
+                now = time.time()
+                if now - first < DOUBLE_SECONDS:
+                    print("double click: send", flush=True)
+                    subprocess.Popen([SEND] + discard)
+                    first = 0.0
+                else:
+                    first, discard = now, ["--discard"] if starts_recording() else []
+            down_at, held = button(report, time.monotonic(), down_at)
+            if held is not None:
+                print(f"speed button held {held:.1f}s", flush=True)
+                if held >= HOLD_SECONDS and dictating():
+                    subprocess.run(["voxtype", "record", "stop"])  # not a Ctrl tap: no guard of its applies
+
+
+def main():
+    threading.Thread(target=keep_escape, daemon=True).start()
+    threading.Thread(target=watch_keys, daemon=True).start()
+    seen = None
+    while True:
+        fds = open_mouse()
+        if bool(fds) != seen:
+            seen = bool(fds)
+            print("watching the mouse" if seen else
+                  "no readable mouse: unplugged, or the udev rule is missing", flush=True)
+        if fds:
+            try:
+                watch(fds)
+            except OSError:  # unplugged, or lent to a virtual machine
+                pass
+            for fd in fds:
+                os.close(fd)
+        time.sleep(3)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,4 @@
+# voxtype-mouse-hold reads the HyperX Pulsefire Haste: interface 01 (the speed button) and 00 (the
+# pointer: clicks, wheel, movement), not 02, the mouse's keyboard channel.
+KERNEL=="hidraw*", KERNELS=="0003:03F0:0F8F.*", ENV{VOXTYPE_MOUSE}="1"
+ENV{VOXTYPE_MOUSE}=="1", ATTRS{bInterfaceNumber}=="0[01]", GROUP="wheel", MODE="0640"

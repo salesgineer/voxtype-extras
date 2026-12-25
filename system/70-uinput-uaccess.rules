@@ -1,0 +1,2 @@
+# Lets the logged-in seat user open /dev/uinput: dotool types the dictation through it.
+KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess", OPTIONS+="static_node=uinput"

@@ -1,0 +1,13 @@
+[Unit]
+Description=Dictation: the mouse's buttons, the Escape key and a held Ctrl
+PartOf=graphical-session.target
+After=graphical-session.target voxtype.service
+
+[Service]
+ExecStart=%h/.local/bin/voxtype-mouse-hold
+ExecStopPost=-%h/.local/bin/voxtype-escape off
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

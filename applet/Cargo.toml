@@ -1,0 +1,16 @@
+[package]
+name = "cosmic-ext-applet-voxtype-lang"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "cosmic-ext-applet-voxtype-lang"
+path = "main.rs"
+
+[dependencies]
+libcosmic = { git = "https://github.com/pop-os/libcosmic.git", rev = "dbc62f2d899cdbfbe43d170689ddc0290db663f4", default-features = false, features = ["applet"] }
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+strip = true

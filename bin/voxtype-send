@@ -1,0 +1,253 @@
+#!/usr/bin/env python3
+"""Put a dictation into the window it was meant for and press Enter.
+
+Run on two taps of Ctrl or of the keypad's Enter (voxtype-stop-if-recording), or a double click of the
+mouse's speed button (voxtype-mouse-hold). While the text is still being transcribed, voxtype is told to only
+copy it, and it is then pasted in one go; once voxtype has typed it, only Enter is left. If another
+window has the keyboard by then, nothing is pasted or sent. --discard: the two clicks started a
+recording of their own, which is thrown away.
+
+Other uses. --alt (a lone tap of the left Alt) and --copy (a double left click, or the keypad's Del):
+finish the dictation to the clipboard only. --mark: note which window the dictation now going out is typed into
+(voxtype-copy-clipboard).
+"""
+import fcntl
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+import time
+
+# These paste with Ctrl+Shift+V, every other window with Ctrl+V.
+# Add your terminal's app_id here if a paste into it does nothing.
+TERMINALS = {"com.system76.CosmicTerm", "org.wezfurlong.wezterm", "kitty", "Alacritty", "foot", "com.mitchellh.ghostty",
+             "org.kde.konsole", "org.gnome.Terminal", "org.gnome.Ptyxis"}
+RUNTIME = os.path.join(os.environ.get("XDG_RUNTIME_DIR", ""), "voxtype")
+SETTLE = 0.3  # for the second click's own Ctrl+Space to reach voxtype, and for a paste to land
+WAIT = 600  # the longest a transcription may take
+RECENT = 300  # how long after a dictation a double click or double tap still sends it
+TAP_SECONDS = 0.5  # a longer press of Alt is no tap
+SEEN_SECONDS = 0.4  # voxtype-mouse-hold saw the key down this recently before COSMIC ran us
+
+
+def focused():
+    """(identifier, app_id) of the window that has the keyboard, or None. COSMIC only."""
+
+    def u32(*numbers):
+        return struct.pack("=%dI" % len(numbers), *numbers)
+
+    def text(body, at=0):
+        size = struct.unpack_from("=I", body, at)[0]
+        return body[at + 4 : at + 3 + size].decode(errors="replace")
+
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(2)
+        conn.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("WAYLAND_DISPLAY", "wayland-1")))
+        stream = conn.makefile("rb")
+
+        def request(obj, opcode, args):
+            conn.sendall(u32(obj, (8 + len(args)) << 16 | opcode) + args)
+
+        def events():
+            while True:
+                obj, word = struct.unpack("=II", stream.read(8))
+                yield obj, word & 0xFFFF, stream.read((word >> 16) - 8)
+
+        def until_done(callback):
+            request(1, 0, u32(callback))  # wl_display.sync
+            for obj, opcode, body in events():
+                if obj == callback:
+                    return
+                yield obj, opcode, body
+
+        request(1, 1, u32(2))  # object 2: the registry
+        names = {text(body, 4): struct.unpack_from("=I", body)[0]
+                 for obj, opcode, body in until_done(3) if obj == 2 and opcode == 0}
+        for new, interface, version in ((4, "ext_foreign_toplevel_list_v1", 1), (5, "zcosmic_toplevel_info_v1", 2)):
+            name = interface.encode() + b"\0"
+            padded = name.ljust((len(name) + 3) & ~3, b"\0")
+            request(2, 0, u32(names[interface], len(name)) + padded + u32(version, new))
+        windows = {}
+        for obj, opcode, body in until_done(6):
+            if obj == 4 and opcode == 0:
+                windows[struct.unpack("=I", body)[0]] = {}
+            elif obj in windows and opcode in (3, 4):  # app_id, identifier
+                windows[obj][opcode] = text(body)
+        if not windows:
+            return None
+        asked = dict(enumerate(windows, 7))
+        for new, window in asked.items():
+            request(5, 1, u32(new, window))  # its COSMIC handle, which knows the state
+        active = None
+        for obj, opcode, body in events():
+            if obj == 5 and opcode == 2:  # COSMIC has sent every state
+                return active
+            if obj in asked and opcode == 8:
+                states = struct.unpack_from("=%dI" % (struct.unpack_from("=I", body)[0] // 4), body, 4)
+                if 2 in states:  # activated
+                    info = windows[asked[obj]]
+                    active = info.get(4), info.get(3)
+
+
+def read(name):
+    try:
+        with open(os.path.join(RUNTIME, name)) as file:
+            return file.read().strip()
+    except OSError:
+        return ""
+
+
+def idle():
+    end = time.monotonic() + WAIT
+    while read("state") != "idle":
+        if time.monotonic() > end:
+            return False
+        time.sleep(0.05)
+    return True
+
+
+def key(chord):
+    subprocess.run(["dotool"], input=f"key {chord}\n", text=True, check=True)
+
+
+def notify(message):
+    subprocess.run(["notify-send", "Dictation not sent", message])
+
+
+def mark():
+    window = focused()
+    try:
+        # "r+" never creates it: a mark that runs late must not bring back a dictation already sent
+        with open(os.path.join(RUNTIME, "unsent"), "r+") as file:
+            file.write(window[0] if window else "")
+    except FileNotFoundError:
+        pass
+
+
+def forget():
+    """No later gesture presses Enter for the last dictation."""
+    unsent = os.path.join(RUNTIME, "unsent")  # written by mark() at every dictation
+    if os.path.exists(unsent):
+        os.remove(unsent)
+
+
+def copy_only():
+    """Finish this dictation to the clipboard only: nothing is typed."""
+    override = os.path.join(RUNTIME, "output_mode_override")
+    try:
+        # writes the override, and stops the recording if it has not been stopped yet
+        subprocess.run(["voxtype", "record", "stop", "--clipboard"], check=True)
+        if not idle():
+            return
+        copied = not os.path.exists(override)  # voxtype removes the file when it obeys it
+    finally:
+        if os.path.exists(override):
+            os.remove(override)
+    if copied:
+        forget()
+
+
+def send(discard=False):
+    started = time.time()
+    override = os.path.join(RUNTIME, "output_mode_override")
+    unsent = os.path.join(RUNTIME, "unsent")
+    changed = lambda: os.path.getmtime(os.path.join(RUNTIME, "state"))  # when voxtype's state last did
+    age = lambda: started - os.path.getmtime(unsent) if os.path.exists(unsent) else float("inf")
+    window = focused()
+    state = read("state")
+    # "recording" for over a second is a dictation that voxtype is only now stopping
+    asked = not discard and (state == "transcribing"
+                             or (state == "recording" and changed() <= started - 1))
+    try:
+        if asked:
+            with open(override, "w") as file:
+                file.write("clipboard")
+        time.sleep(SETTLE)  # for the second click's own Ctrl+Space to have reached voxtype
+        state = read("state")
+        # a recording the clicks made themselves; an older one is a real dictation, never cancelled
+        stray = (discard and state != "idle") or (state == "recording" and changed() > started - 1)
+        if not stray and not idle():
+            return
+        copied = asked and not os.path.exists(override)  # voxtype removes the file when it obeys it
+        outcome = read("outcome.json")  # before the cancel below replaces it
+        if stray:
+            subprocess.run(["voxtype", "record", "cancel"])
+            if not idle():
+                return
+    finally:
+        # left behind, it would turn the next dictation into a silent copy
+        if os.path.exists(override):
+            os.remove(override)
+
+    if asked:  # only the text of the recording that was being transcribed counts
+        try:
+            result = json.loads(outcome)
+        except ValueError:
+            return
+        if result.get("outcome") != "ok" or result.get("at_ms", 0) < started * 1000:
+            return  # nothing was said, or it was cancelled
+    elif age() >= RECENT:
+        return  # no dictation waiting to be sent
+    elif window is None or read("unsent") != window[0]:
+        notify("The dictation went to another window, so Enter was not pressed.")
+        return
+
+    def moved():
+        return window is None or focused() != window
+
+    if moved():
+        notify("You switched windows. " + ("The text is on the clipboard." if copied else "Enter was not pressed."))
+        if copied:
+            forget()  # nothing was typed, so no later gesture may press Enter for it
+        return
+    if copied:
+        key("ctrl+shift+v" if window[1] in TERMINALS else "ctrl+v")
+        time.sleep(SETTLE)
+        if moved():
+            notify("You switched windows right after the paste, so Enter was not pressed.")
+            forget()
+            return
+    key("enter")
+    forget()
+
+
+def left_tap(key):
+    """Whether the left Alt was just tapped, with the mouse left alone.
+
+    COSMIC makes sure no other key was pressed with it, but cannot tell left from right:
+    voxtype-mouse-hold writes down, for as long as the left one is down, since when.
+    """
+    used = os.path.join(RUNTIME, "pointer-used")
+    try:
+        seen = os.path.getmtime(os.path.join(RUNTIME, key + "-down"))
+        since = float(read(key + "-down"))
+    except (OSError, ValueError):
+        return False
+    clicked = os.path.exists(used) and os.path.getmtime(used) >= since  # Shift+click, Alt+drag
+    return time.time() - seen <= SEEN_SECONDS and seen - since <= TAP_SECONDS and not clicked
+
+
+def alt_tapped():
+    """A tap of the left Alt keeps a running dictation on the clipboard."""
+    if left_tap("alt") and read("state") in ("recording", "transcribing"):
+        copy_only()
+
+
+if __name__ == "__main__":
+    if "--mark" in sys.argv[1:]:
+        mark()
+        sys.exit()
+    try:
+        if "--copy" in sys.argv[1:]:
+            copy_only()
+        elif "--alt" in sys.argv[1:]:
+            alt_tapped()
+        else:
+            with open(os.path.join(RUNTIME, "send.lock"), "w") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)  # a double tap waits for this before it records again
+                send("--discard" in sys.argv[1:])
+    except Exception as error:
+        notify(f"Something failed: {error}")
+        raise

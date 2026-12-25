@@ -1,0 +1,45 @@
+# Example voxtype settings for voxtype-extras. The installer copies this only when you have no config.
+# @BIN@ is replaced by the installer with your ~/.local/bin.
+engine = "cohere"
+
+[vad]
+enabled = true
+backend = "auto"
+
+# Keys are bound in COSMIC instead.
+[hotkey]
+enabled = false
+
+# The second language: change "lv" (Latvian) to yours.
+[whisper]
+model = "large-v3"
+language = "lv"
+
+[cohere]
+model = "cohere-transcribe-03-2026-Q4_K_M.gguf"
+language = "en"
+
+[output]
+driver_order = ["dotool", "wtype", "clipboard"]
+# Your keyboard layout, if it is not US; dotool types real keycodes. Example for Latvian:
+# dotool_xkb_layout = "lv"
+
+[output.notification]
+on_transcription = false
+show_edits = false
+
+[output.post_process]
+command = "@BIN@/voxtype-copy-clipboard"
+trim = false
+
+# Words dictation gets wrong: "heard" = "meant". Whole words, any case.
+[text.replacements]
+# "cloud code" = "Claude Code"
+# "deep seek" = "DeepSeek"
+
+[history]
+enabled = true
+
+# One hour, the most voxtype accepts (its default is 60 seconds).
+[audio]
+max_duration_secs = 3600

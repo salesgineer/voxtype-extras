@@ -1,0 +1,60 @@
+#!/usr/bin/env python3
+"""Keys that mean something else while a dictation runs, and reach no other program meanwhile.
+
+Escape cancels it. The keypad's Del stops it to the clipboard only.
+
+COSMIC cannot bind a key only sometimes, so the bindings exist only while a dictation runs:
+voxtype-mouse-hold runs this with `on` and `off`. The other runs are the bindings' own, named below.
+"""
+import os
+import re
+import subprocess
+import sys
+import time
+
+FILE = os.path.expanduser("~/.config/cosmic/com.system76.CosmicSettings.Shortcuts/v1/custom")
+SEND = os.path.join(os.path.dirname(os.path.realpath(__file__)), "voxtype-send")
+# a binding's argument: COSMIC's name for its key, and what dotool presses to give the key back
+KEYS = {"": ("Escape", "esc"), "delete": ("KP_Delete", "k:83")}
+LINES = "".join('    (modifiers: [], key: "%s"): Spawn("%s"),\n'
+                % (key, f"{os.path.expanduser('~/.local/bin/voxtype-escape')} {name}".strip())
+                for name, (key, _) in KEYS.items())
+# our entries, as written here or as COSMIC Settings rewrites them
+OURS = re.compile(r'[ \t]*\(\s*modifiers: \[\s*\],\s*key: "(?:%s)",?\s*\): Spawn\("[^"\n]*/voxtype-escape(?: \w+)?"\),?[ \t]*\n?'
+                  % "|".join(key for key, _ in KEYS.values()))
+
+
+def bind(on):
+    """Add or remove the bindings; whether the file had any."""
+    with open(FILE) as file:
+        text = file.read()
+    new = bare = OURS.sub("", text)
+    if on:
+        end = bare.rindex("}")
+        head = bare[:end].rstrip()
+        new = head + ("" if head.endswith(("{", ",")) else ",") + "\n" + LINES + bare[end:]
+    if new != text:  # replaced in one step, so COSMIC never reads half a file
+        with open(FILE + ".voxtype", "w") as file:
+            file.write(new)
+        os.replace(FILE + ".voxtype", FILE)
+    return bare != text
+
+
+def pressed(name=""):
+    status = subprocess.run(["voxtype", "status"], capture_output=True, text=True).stdout.strip()
+    if status in ("recording", "transcribing"):
+        if name == "delete":
+            subprocess.run([SEND, "--copy"])
+        else:
+            subprocess.run(["voxtype", "record", "cancel"])
+    elif bind(False):  # left over from a dictation that is gone: give the program its key
+        time.sleep(0.3)
+        subprocess.run(["dotool"], input=f"key {KEYS[name][1]}\n", text=True)
+
+
+if __name__ == "__main__":
+    argument = sys.argv[1] if sys.argv[1:] else ""
+    if argument in ("on", "off"):
+        bind(argument == "on")
+    else:
+        pressed(argument)

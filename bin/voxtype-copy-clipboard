@@ -1,0 +1,12 @@
+#!/bin/sh
+# Last step of every dictation: keep a copy on the clipboard, even when there is no focused text field
+# to type into.
+input=$(cat)
+if [ -n "$input" ]; then
+  printf '%s' "$input" | wl-copy 2>/dev/null || true
+  # a dictation waiting to be sent: note its window, so a later send presses Enter nowhere else.
+  # In the background: voxtype waits for this script's output before it types.
+  printf '' 2>/dev/null >"$XDG_RUNTIME_DIR/voxtype/unsent" || true # empty until marked
+  "$(dirname "$(readlink -f "$0")")/voxtype-send" --mark >/dev/null 2>&1 &
+fi
+printf '%s' "$input"

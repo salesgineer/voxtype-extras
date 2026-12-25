@@ -1,0 +1,783 @@
+From 5394f2c54a8fac0f5fe91d818fbf2833daf1c424 Mon Sep 17 00:00:00 2001
+From: salesgineer <salesgineer@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 10:17:56 +0200
+Subject: [PATCH 1/3] osd-gtk4: cancel button on the recording card
+
+---
+ src/bin/voxtype_osd_gtk4.rs | 61 +++++++++++++++++++++++++++++++++++--
+ 1 file changed, 58 insertions(+), 3 deletions(-)
+
+diff --git a/src/bin/voxtype_osd_gtk4.rs b/src/bin/voxtype_osd_gtk4.rs
+index 79308e2..e17e238 100644
+--- a/src/bin/voxtype_osd_gtk4.rs
++++ b/src/bin/voxtype_osd_gtk4.rs
+@@ -27,7 +27,7 @@ use cairo::{Context, RectangleInt, Region};
+ use clap::Parser;
+ use gtk4::glib;
+ use gtk4::prelude::*;
+-use gtk4::{Application, ApplicationWindow, DrawingArea, Overlay};
++use gtk4::{Application, ApplicationWindow, Button, DrawingArea, Overlay};
+ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
+ 
+ use voxtype::audio::levels::{AudioFrame, FRAME_HZ};
+@@ -196,6 +196,10 @@ struct Surface {
+     visible: Cell<bool>,
+     /// The frame-clock redraw, present while the surface shows.
+     redraw: RefCell<Option<gtk4::TickCallbackId>>,
++    /// Cancel button; the only part of the surface that takes clicks.
++    cancel: Button,
++    /// Input region last applied (x, y, w, h); (0,0,0,0) = click-through.
++    input_rect: Cell<(i32, i32, i32, i32)>,
+ }
+ 
+ impl Surface {
+@@ -219,6 +223,29 @@ impl Surface {
+             id.remove();
+         }
+     }
++
++    /// Accept clicks on the cancel button only; the rest stays click-through.
++    fn update_input_region(&self) {
++        let Some(b) = self.cancel.compute_bounds(&self.window) else {
++            return;
++        };
++        let r = (
++            b.x().floor() as i32,
++            b.y().floor() as i32,
++            b.width().ceil() as i32,
++            b.height().ceil() as i32,
++        );
++        if r == self.input_rect.get() || r.2 <= 0 || r.3 <= 0 {
++            return;
++        }
++        let Some(surface) = self.window.surface() else {
++            return;
++        };
++        surface.set_input_region(Some(&Region::create_rectangle(&RectangleInt::new(
++            r.0, r.1, r.2, r.3,
++        ))));
++        self.input_rect.set(r);
++    }
+ }
+ 
+ thread_local! {
+@@ -466,9 +493,22 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+     });
+     overlay.add_overlay(&drawing_area);
+ 
++    let cancel = Button::with_label("✕");
++    cancel.set_tooltip_text(Some("Cancel recording"));
++    cancel.add_css_class("voxtype-osd-cancel");
++    cancel.connect_clicked(|_| {
++        // Waited on a thread so the child is reaped without blocking GTK.
++        std::thread::spawn(|| {
++            let _ = std::process::Command::new("voxtype")
++                .args(["record", "cancel"])
++                .status();
++        });
++    });
++    overlay.add_overlay(&cancel);
++
+     let (position, card_w, card_h) = (cfg.position, cfg.width_px as i32, cfg.height_px as i32);
+     let (margin, top_margin) = (cfg.margin_px as f32, cfg.top_margin);
+-    overlay.connect_get_child_position(move |overlay, _child| {
++    overlay.connect_get_child_position(move |overlay, child| {
+         let area_height = overlay.height();
+         let y = card_top(
+             position,
+@@ -478,6 +518,15 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+             top_margin,
+         );
+         let x = ((overlay.width() - card_w) / 2).max(0);
++        if child.is::<Button>() {
++            const SIZE: i32 = 28;
++            return Some(gtk4::gdk::Rectangle::new(
++                x + 8,
++                y.round() as i32 + (card_h - SIZE) / 2,
++                SIZE,
++                SIZE,
++            ));
++        }
+         Some(gtk4::gdk::Rectangle::new(
+             x,
+             y.round() as i32,
+@@ -507,6 +556,8 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+         state: state.clone(),
+         visible: Cell::new(true),
+         redraw: RefCell::new(None),
++        cancel,
++        input_rect: Cell::new((0, 0, 0, 0)),
+     });
+     surface.start_redraw();
+     SURFACE.with(|s| *s.borrow_mut() = Some(surface.clone()));
+@@ -559,6 +610,7 @@ fn start_visibility_timer(surface: Rc<Surface>) {
+                 surface.stop_redraw();
+                 surface.window.set_visible(false);
+                 surface.visible.set(false);
++                surface.input_rect.set((0, 0, 0, 0));
+             }
+             if decision == Tick::HideAndWatch {
+                 return glib::ControlFlow::Continue;
+@@ -582,6 +634,7 @@ fn start_visibility_timer(surface: Rc<Surface>) {
+             surface.visible.set(true);
+             surface.start_redraw();
+         }
++        surface.update_input_region();
+ 
+         glib::ControlFlow::Continue
+     });
+@@ -612,7 +665,9 @@ fn install_transparent_background(window: &ApplicationWindow) {
+     window.remove_css_class("background");
+     window.add_css_class("voxtype-osd");
+     let provider = gtk4::CssProvider::new();
+-    provider.load_from_data("window.voxtype-osd { background: none; box-shadow: none; }");
++    provider.load_from_data("window.voxtype-osd { background: none; box-shadow: none; } \
++         .voxtype-osd-cancel { min-width: 0; min-height: 0; padding: 0; border-radius: 14px; \
++         border: none; background: rgba(200, 40, 40, 0.9); color: white; font-weight: bold; }");
+     gtk4::style_context_add_provider_for_display(
+         &WidgetExt::display(window),
+         &provider,
+-- 
+2.56.1
+
+
+From 5d3906781009f2e5c6db70ac92cb3b15a832fcb8 Mon Sep 17 00:00:00 2001
+From: salesgineer <salesgineer@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 10:29:46 +0200
+Subject: [PATCH 2/3] osd-gtk4: pill card with recording dot, bar waveform and
+ inline cancel button
+
+---
+ src/bin/voxtype_osd_gtk4.rs | 258 ++++++++++++------------------------
+ 1 file changed, 87 insertions(+), 171 deletions(-)
+
+diff --git a/src/bin/voxtype_osd_gtk4.rs b/src/bin/voxtype_osd_gtk4.rs
+index e17e238..d1cede8 100644
+--- a/src/bin/voxtype_osd_gtk4.rs
++++ b/src/bin/voxtype_osd_gtk4.rs
+@@ -2,7 +2,7 @@
+ //! for the Voxtype daemon.
+ //!
+ //! Renders a click-through, layer-shell-anchored window containing the
+-//! scrolling waveform plus a segmented peak meter. Audio frames arrive on
++//! scrolling waveform, a level-reactive recording dot and a cancel button. Audio frames arrive on
+ //! the daemon's audio Unix socket via [`voxtype::osd::ipc::run_ipc_loop`],
+ //! decoded into [`AudioFrame`]s by a tokio runtime on a worker thread, and
+ //! pushed into a shared [`FrameRing`] + [`LevelMeter`]. The GTK frame clock
+@@ -38,7 +38,7 @@ use voxtype::osd::ipc::{resolve_socket_path, run_ipc_loop, FrameRing};
+ use voxtype::osd::placement::card_top;
+ use voxtype::osd::theme::ThemeWatcher;
+ use voxtype::osd::visual::{
+-    level_dbfs, project_envelope, waveform_gain_db, waveform_level, LevelMeter, MeterZone, Palette,
++    project_envelope, waveform_gain_db, waveform_level, LevelMeter, Palette,
+ };
+ 
+ /// Load the `[osd]` section from the voxtype config file, falling back to
+@@ -99,9 +99,6 @@ fn osd_suppressed() -> bool {
+         .exists()
+ }
+ 
+-/// Number of segments in the vertical peak meter.
+-const METER_SEGMENTS: usize = 10;
+-
+ #[derive(Parser, Debug, Clone)]
+ #[command(
+     name = "voxtype-osd-gtk4",
+@@ -474,28 +471,34 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+     // Don't reserve space on the output: the OSD floats over windows.
+     window.set_exclusive_zone(0);
+ 
+-    // An empty, card-sized base keeps the surface's requested width at
+-    // `width_px`; the drawing area floats over it at the computed offset.
++    // An empty base keeps the surface's requested width: the card plus
++    // room on each side for its shadow. The card floats over it.
+     let base = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+-    base.set_size_request(cfg.width_px as i32, cfg.height_px as i32);
++    base.set_size_request(cfg.width_px as i32 + 2 * SHADOW_PAD, cfg.height_px as i32);
+     let overlay = Overlay::new();
+     overlay.set_child(Some(&base));
+ 
+-    let drawing_area = DrawingArea::new();
+-    drawing_area.set_content_width(cfg.width_px as i32);
+-    drawing_area.set_content_height(cfg.height_px as i32);
++    // Card: [rec dot + waveform] [cancel]. Background, radius and shadow come
++    // from CSS; the drawing area only paints the dot and the bars.
++    let card = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
++    card.add_css_class("voxtype-osd-card");
+     // `[osd] opacity`, fixed for as long as the card is shown.
+-    drawing_area.set_opacity(cfg.opacity.clamp(0.0, 1.0) as f64);
++    card.set_opacity(cfg.opacity.clamp(0.0, 1.0) as f64);
++
++    let drawing_area = DrawingArea::new();
++    drawing_area.set_hexpand(true);
++    drawing_area.set_vexpand(true);
+     let state_for_draw = state.clone();
+     let gain_db = waveform_gain_db(cfg.waveform_gain) as f64;
+     drawing_area.set_draw_func(move |_area, cr, w, h| {
+         draw(cr, w, h, &palette, &state_for_draw, gain_db);
+     });
+-    overlay.add_overlay(&drawing_area);
++    card.append(&drawing_area);
+ 
+-    let cancel = Button::with_label("✕");
++    let cancel = Button::from_icon_name("window-close-symbolic");
+     cancel.set_tooltip_text(Some("Cancel recording"));
+     cancel.add_css_class("voxtype-osd-cancel");
++    cancel.set_valign(gtk4::Align::Center);
+     cancel.connect_clicked(|_| {
+         // Waited on a thread so the child is reaped without blocking GTK.
+         std::thread::spawn(|| {
+@@ -504,11 +507,12 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+                 .status();
+         });
+     });
+-    overlay.add_overlay(&cancel);
++    card.append(&cancel);
++    overlay.add_overlay(&card);
+ 
+     let (position, card_w, card_h) = (cfg.position, cfg.width_px as i32, cfg.height_px as i32);
+     let (margin, top_margin) = (cfg.margin_px as f32, cfg.top_margin);
+-    overlay.connect_get_child_position(move |overlay, child| {
++    overlay.connect_get_child_position(move |overlay, _child| {
+         let area_height = overlay.height();
+         let y = card_top(
+             position,
+@@ -518,15 +522,6 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+             top_margin,
+         );
+         let x = ((overlay.width() - card_w) / 2).max(0);
+-        if child.is::<Button>() {
+-            const SIZE: i32 = 28;
+-            return Some(gtk4::gdk::Rectangle::new(
+-                x + 8,
+-                y.round() as i32 + (card_h - SIZE) / 2,
+-                SIZE,
+-                SIZE,
+-            ));
+-        }
+         Some(gtk4::gdk::Rectangle::new(
+             x,
+             y.round() as i32,
+@@ -665,9 +660,24 @@ fn install_transparent_background(window: &ApplicationWindow) {
+     window.remove_css_class("background");
+     window.add_css_class("voxtype-osd");
+     let provider = gtk4::CssProvider::new();
+-    provider.load_from_data("window.voxtype-osd { background: none; box-shadow: none; } \
+-         .voxtype-osd-cancel { min-width: 0; min-height: 0; padding: 0; border-radius: 14px; \
+-         border: none; background: rgba(200, 40, 40, 0.9); color: white; font-weight: bold; }");
++    provider.load_from_data(
++        "window.voxtype-osd { background: none; box-shadow: none; }
++         .voxtype-osd-card {
++           background: rgba(22, 23, 28, 0.98);
++           border-radius: 999px;
++           box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45), inset 0 0 0 1px rgba(255, 255, 255, 0.07);
++           padding: 0 8px 0 0;
++         }
++         .voxtype-osd-cancel {
++           min-width: 30px; min-height: 30px; padding: 0;
++           border-radius: 999px; border: none; box-shadow: none;
++           background: rgba(255, 255, 255, 0.07);
++           color: rgba(236, 237, 242, 0.75);
++           transition: background 120ms ease-out, color 120ms ease-out;
++         }
++         .voxtype-osd-cancel:hover { background: rgba(229, 72, 77, 0.92); color: white; }
++         .voxtype-osd-cancel:active { background: rgba(196, 50, 56, 1); }",
++    );
+     gtk4::style_context_add_provider_for_display(
+         &WidgetExt::display(window),
+         &provider,
+@@ -685,7 +695,10 @@ fn apply_click_through(window: &ApplicationWindow) {
+     surface.set_input_region(Some(&empty));
+ }
+ 
+-/// Render the waveform + peak meter into the given Cairo context.
++/// Room left of and right of the card for its CSS shadow, in logical px.
++const SHADOW_PAD: i32 = 24;
++
++/// Recording dot and waveform bars, on a transparent area inside the card.
+ fn draw(
+     cr: &Context,
+     width: i32,
+@@ -699,48 +712,25 @@ fn draw(
+     if w <= 0.0 || h <= 0.0 {
+         return;
+     }
+-
+-    // Clear background.
+-    cr.set_source_rgba(
+-        palette.background.r as f64,
+-        palette.background.g as f64,
+-        palette.background.b as f64,
+-        palette.background.a as f64,
+-    );
+-    cr.set_operator(cairo::Operator::Source);
++    cr.set_operator(cairo::Operator::Clear);
+     cr.paint().ok();
+     cr.set_operator(cairo::Operator::Over);
+ 
+-    // Layout: waveform area on the left (~92% width), gap (1%), then peak
+-    // meter on the right (~7% width).
+-    let meter_width = (w * 0.07).max(8.0);
+-    let gap = (w * 0.01).max(2.0);
+-    let wave_width = (w - meter_width - gap).max(0.0);
+-
++    let dot_x = 18.0;
++    draw_rec_dot(cr, dot_x, h * 0.5, palette, state, gain_db as f32);
++    let left = dot_x + 18.0;
+     draw_waveform(
+         cr,
+         &Rect {
+-            x: 0.0,
+-            y: 0.0,
+-            w: wave_width,
+-            h,
++            x: left,
++            y: h * 0.18,
++            w: (w - left - 4.0).max(0.0),
++            h: h * 0.64,
+         },
+         palette,
+         state,
+         gain_db,
+     );
+-    draw_peak_meter(
+-        cr,
+-        &Rect {
+-            x: wave_width + gap,
+-            y: 0.0,
+-            w: meter_width,
+-            h,
+-        },
+-        palette,
+-        state,
+-        gain_db as f32,
+-    );
+ }
+ 
+ /// Pixel-space rectangle for the draw helpers, so geometry travels as one
+@@ -752,6 +742,11 @@ struct Rect {
+     h: f64,
+ }
+ 
++/// Bar width and gap of the waveform, in logical px.
++const BAR_W: f64 = 3.0;
++const BAR_GAP: f64 = 2.0;
++
++/// Rounded, mirrored bars; older audio (left) fades out.
+ fn draw_waveform(
+     cr: &Context,
+     r: &Rect,
+@@ -760,20 +755,17 @@ fn draw_waveform(
+     gain_db: f64,
+ ) {
+     let Rect { x, y, w, h } = *r;
+-    if w < 1.0 {
++    let step = BAR_W + BAR_GAP;
++    let n_bars = (w / step).floor() as usize;
++    if n_bars == 0 {
+         return;
+     }
+-    let n_columns = w.floor() as usize;
+-    if n_columns == 0 {
+-        return;
+-    }
+-
+     let cols = match state.ring.lock() {
+         Ok(r) => {
+             let frames: Vec<AudioFrame> = r.iter().collect();
+             project_envelope(
+                 &frames,
+-                n_columns,
++                n_bars,
+                 state.window_frames,
+                 r.scroll_offset(Instant::now()),
+             )
+@@ -783,68 +775,40 @@ fn draw_waveform(
+ 
+     let mid = y + h * 0.5;
+     let half = h * 0.5;
+-
+-    // Mirrored envelope filled polygon. We trace the top edge left-to-right
+-    // following `max`, then the bottom edge right-to-left following `min`.
+-    cr.set_source_rgba(
+-        palette.accent.r as f64,
+-        palette.accent.g as f64,
+-        palette.accent.b as f64,
+-        palette.accent.a as f64,
+-    );
+-
+-    cr.new_path();
+-    // Top edge.
++    let a = palette.accent;
++    cr.set_line_cap(cairo::LineCap::Round);
++    cr.set_line_width(BAR_W);
+     for (i, col) in cols.iter().enumerate() {
+-        let px = x + i as f64 + 0.5;
+-        let py = mid - sample_to_pixels(col.max, half, gain_db);
+-        if i == 0 {
+-            cr.move_to(px, py);
+-        } else {
+-            cr.line_to(px, py);
+-        }
+-    }
+-    // Bottom edge, right-to-left.
+-    for (i, col) in cols.iter().enumerate().rev() {
+-        let px = x + i as f64 + 0.5;
+-        let py = mid - sample_to_pixels(col.min, half, gain_db);
+-        cr.line_to(px, py);
++        let amp = sample_to_pixels(col.max.abs().max(col.min.abs()), half, gain_db)
++            .clamp(0.0, half - BAR_W * 0.5);
++        // Round caps add half a bar width at each end; keep a 1 px floor.
++        let reach = amp.max(0.5);
++        let px = x + i as f64 * step + BAR_W * 0.5;
++        let age = i as f64 / n_bars as f64;
++        let alpha = a.a as f64 * (0.25 + 0.75 * age.powf(0.6));
++        cr.set_source_rgba(a.r as f64, a.g as f64, a.b as f64, alpha);
++        cr.move_to(px, mid - reach);
++        cr.line_to(px, mid + reach);
++        cr.stroke().ok();
+     }
+-    cr.close_path();
+-    cr.fill().ok();
+-
+-    // Subtle centerline.
+-    cr.set_source_rgba(
+-        palette.foreground.r as f64,
+-        palette.foreground.g as f64,
+-        palette.foreground.b as f64,
+-        0.15,
+-    );
+-    cr.set_line_width(1.0);
+-    cr.move_to(x, mid);
+-    cr.line_to(x + w, mid);
+-    cr.stroke().ok();
+ }
+ 
+ fn sample_to_pixels(sample: f32, half_height: f64, gain_db: f64) -> f64 {
+     waveform_level(sample, gain_db as f32) as f64 * half_height
+ }
+ 
+-fn draw_peak_meter(
++/// Red recording dot whose soft ring grows with the input level.
++fn draw_rec_dot(
+     cr: &Context,
+-    r: &Rect,
++    cx: f64,
++    cy: f64,
+     palette: &Palette,
+     state: &Arc<SharedState>,
+     gain_db: f32,
+ ) {
+-    let Rect { x, y, w, h } = *r;
+-    if w < 1.0 || h < 1.0 {
+-        return;
+-    }
+-
+     // Advance the meter by the time since the previous drawn frame. A
+     // long gap (the window was hidden) restarts it from the floor.
+-    let (fill_frac, held_frac) = match state.meter.lock() {
++    let level = match state.meter.lock() {
+         Ok(mut m) => {
+             let now = Instant::now();
+             let dt = m.1.map_or(0.0, |t| now.duration_since(t).as_secs_f32());
+@@ -852,66 +816,18 @@ fn draw_peak_meter(
+                 m.0.reset();
+             }
+             m.1 = Some(now);
+-            let (level, held) = m.0.advance(dt, gain_db);
+-            (level as f64, held as f64)
++            m.0.advance(dt, gain_db).0 as f64
+         }
+         Err(_) => return,
+     };
+-
+-    let segments = METER_SEGMENTS;
+-    let gap = 1.5_f64;
+-    let total_gap = gap * (segments as f64 - 1.0);
+-    let seg_h = ((h - total_gap) / segments as f64).max(1.0);
+-
+-    for i in 0..segments {
+-        // Segment 0 is the bottom of the bar.
+-        let frac_bottom = i as f64 / segments as f64;
+-        let frac_top = (i as f64 + 1.0) / segments as f64;
+-        // dBFS at the *top* of this segment for color zone classification.
+-        let seg_top_db = level_dbfs(frac_top as f32, gain_db);
+-        let zone = MeterZone::from_dbfs(seg_top_db);
+-        let zone_color = zone.color(palette);
+-
+-        let py = y + h - (i as f64 + 1.0) * seg_h - i as f64 * gap;
+-
+-        cr.set_source_rgba(
+-            zone_color.r as f64,
+-            zone_color.g as f64,
+-            zone_color.b as f64,
+-            0.18,
+-        );
+-        cr.rectangle(x, py, w, seg_h);
+-        cr.fill().ok();
+-
+-        // Light the segment as far as the level reaches into it, so the
+-        // meter moves smoothly instead of in tenths.
+-        let lit = ((fill_frac - frac_bottom) / (frac_top - frac_bottom)).clamp(0.0, 1.0);
+-        if lit > 0.0 {
+-            cr.set_source_rgba(
+-                zone_color.r as f64,
+-                zone_color.g as f64,
+-                zone_color.b as f64,
+-                zone_color.a as f64,
+-            );
+-            cr.rectangle(x, py + seg_h * (1.0 - lit), w, seg_h * lit);
+-            cr.fill().ok();
+-        }
+-    }
+-
+-    // Held-peak tick (1.5 px line at the held position).
+-    if held_frac > 0.0 {
+-        let py = y + h - held_frac * h;
+-        cr.set_source_rgba(
+-            palette.foreground.r as f64,
+-            palette.foreground.g as f64,
+-            palette.foreground.b as f64,
+-            0.95,
+-        );
+-        cr.set_line_width(1.5);
+-        cr.move_to(x, py);
+-        cr.line_to(x + w, py);
+-        cr.stroke().ok();
+-    }
++    let red = palette.meter_high;
++    let (r, g, b) = (red.r as f64, red.g as f64, red.b as f64);
++    cr.set_source_rgba(r, g, b, 0.22);
++    cr.arc(cx, cy, 5.0 + 5.0 * level.clamp(0.0, 1.0), 0.0, std::f64::consts::TAU);
++    cr.fill().ok();
++    cr.set_source_rgba(r, g, b, 1.0);
++    cr.arc(cx, cy, 4.5, 0.0, std::f64::consts::TAU);
++    cr.fill().ok();
+ }
+ 
+ #[cfg(test)]
+-- 
+2.56.1
+
+
+From dbbf9d4c00dd06dc09aa97259c816678e0509473 Mon Sep 17 00:00:00 2001
+From: salesgineer <salesgineer@users.noreply.github.com>
+Date: Sat, 19 Dec 2026 10:43:39 +0200
+Subject: [PATCH 3/3] osd-gtk4: drag the card anywhere; its spot is kept in
+ ~/.local/state/voxtype/osd-position
+
+---
+ src/bin/voxtype_osd_gtk4.rs | 146 +++++++++++++++++++++++++++---------
+ 1 file changed, 109 insertions(+), 37 deletions(-)
+
+diff --git a/src/bin/voxtype_osd_gtk4.rs b/src/bin/voxtype_osd_gtk4.rs
+index d1cede8..e46220e 100644
+--- a/src/bin/voxtype_osd_gtk4.rs
++++ b/src/bin/voxtype_osd_gtk4.rs
+@@ -193,8 +193,8 @@ struct Surface {
+     visible: Cell<bool>,
+     /// The frame-clock redraw, present while the surface shows.
+     redraw: RefCell<Option<gtk4::TickCallbackId>>,
+-    /// Cancel button; the only part of the surface that takes clicks.
+-    cancel: Button,
++    /// The card; the only part of the surface that takes clicks.
++    hit: gtk4::Box,
+     /// Input region last applied (x, y, w, h); (0,0,0,0) = click-through.
+     input_rect: Cell<(i32, i32, i32, i32)>,
+ }
+@@ -221,9 +221,9 @@ impl Surface {
+         }
+     }
+ 
+-    /// Accept clicks on the cancel button only; the rest stays click-through.
++    /// Accept clicks on the card only; the rest of the output stays click-through.
+     fn update_input_region(&self) {
+-        let Some(b) = self.cancel.compute_bounds(&self.window) else {
++        let Some(b) = self.hit.compute_bounds(&self.window) else {
+             return;
+         };
+         let r = (
+@@ -454,27 +454,19 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+     // card is then placed inside it from that height, so placement only
+     // ever uses the geometry of the output the OSD is on, in its logical
+     // pixels. Horizontal placement stays with the layer-shell anchors.
+-    let (anchor_left, anchor_right) = match cfg.position {
+-        OsdPosition::BottomLeft | OsdPosition::TopLeft => (true, false),
+-        OsdPosition::BottomRight | OsdPosition::TopRight => (false, true),
+-        OsdPosition::BottomCenter | OsdPosition::TopCenter => (false, false),
+-    };
+-    window.set_anchor(Edge::Top, true);
+-    window.set_anchor(Edge::Bottom, true);
+-    window.set_anchor(Edge::Left, anchor_left);
+-    window.set_anchor(Edge::Right, anchor_right);
+-    let m = cfg.margin_px as i32;
+-    window.set_margin(Edge::Left, if anchor_left { m } else { 0 });
+-    window.set_margin(Edge::Right, if anchor_right { m } else { 0 });
++    // The surface covers the whole output so the card can be dragged
++    // anywhere on it; only the card itself takes input (see update_input_region).
++    for edge in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
++        window.set_anchor(edge, true);
++    }
+     install_transparent_background(&window);
+ 
+     // Don't reserve space on the output: the OSD floats over windows.
+     window.set_exclusive_zone(0);
+ 
+-    // An empty base keeps the surface's requested width: the card plus
+-    // room on each side for its shadow. The card floats over it.
++    // An empty base gives the overlay a minimum size; the card floats over it.
+     let base = gtk4::Box::new(gtk4::Orientation::Vertical, 0);
+-    base.set_size_request(cfg.width_px as i32 + 2 * SHADOW_PAD, cfg.height_px as i32);
++    base.set_size_request(cfg.width_px as i32, cfg.height_px as i32);
+     let overlay = Overlay::new();
+     overlay.set_child(Some(&base));
+ 
+@@ -512,23 +504,71 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+ 
+     let (position, card_w, card_h) = (cfg.position, cfg.width_px as i32, cfg.height_px as i32);
+     let (margin, top_margin) = (cfg.margin_px as f32, cfg.top_margin);
++    // Where the user dragged the card, as fractions of the free space, so it
++    // lands in the same place on any output size. None = the configured spot.
++    let dragged: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(load_dragged_position()));
++    let dragged_for_pos = dragged.clone();
+     overlay.connect_get_child_position(move |overlay, _child| {
+-        let area_height = overlay.height();
+-        let y = card_top(
+-            position,
+-            area_height as f32,
+-            card_h as f32,
+-            margin,
+-            top_margin,
+-        );
+-        let x = ((overlay.width() - card_w) / 2).max(0);
+-        Some(gtk4::gdk::Rectangle::new(
+-            x,
+-            y.round() as i32,
+-            card_w,
+-            card_h,
+-        ))
++        let (free_w, free_h) = ((overlay.width() - card_w).max(0), (overlay.height() - card_h).max(0));
++        let (x, y) = match dragged_for_pos.get() {
++            Some((fx, fy)) => ((fx * free_w as f64).round() as i32, (fy * free_h as f64).round() as i32),
++            None => {
++                let y = card_top(position, overlay.height() as f32, card_h as f32, margin, top_margin);
++                let x = match position {
++                    OsdPosition::BottomLeft | OsdPosition::TopLeft => margin as i32,
++                    OsdPosition::BottomRight | OsdPosition::TopRight => free_w - margin as i32,
++                    OsdPosition::BottomCenter | OsdPosition::TopCenter => free_w / 2,
++                };
++                (x, y.round() as i32)
++            }
++        };
++        Some(gtk4::gdk::Rectangle::new(x.clamp(0, free_w), y.clamp(0, free_h), card_w, card_h))
+     });
++
++    // Drag the card by anything but its cancel button; the spot is saved on release.
++    card.set_cursor_from_name(Some("grab"));
++    let drag = gtk4::GestureDrag::new();
++    let start: Rc<Cell<Option<(f64, f64)>>> = Rc::new(Cell::new(None));
++    {
++        let (card, cancel, start) = (card.clone(), cancel.clone(), start.clone());
++        drag.connect_drag_begin(move |g, px, py| {
++            let (Some(cb), Some(bb)) = (card.compute_bounds(&card.parent().unwrap()), cancel.compute_bounds(&card.parent().unwrap())) else {
++                g.set_state(gtk4::EventSequenceState::Denied);
++                return;
++            };
++            if !cb.contains_point(&gtk4::graphene::Point::new(px as f32, py as f32))
++                || bb.contains_point(&gtk4::graphene::Point::new(px as f32, py as f32))
++            {
++                g.set_state(gtk4::EventSequenceState::Denied);
++                return;
++            }
++            start.set(Some((cb.x() as f64, cb.y() as f64)));
++        });
++    }
++    {
++        let (overlay_ref, dragged, start) = (overlay.clone(), dragged.clone(), start.clone());
++        drag.connect_drag_update(move |_g, dx, dy| {
++            let Some((x0, y0)) = start.get() else { return };
++            let free_w = (overlay_ref.width() - card_w).max(1) as f64;
++            let free_h = (overlay_ref.height() - card_h).max(1) as f64;
++            let fx = ((x0 + dx) / free_w).clamp(0.0, 1.0);
++            let fy = ((y0 + dy) / free_h).clamp(0.0, 1.0);
++            dragged.set(Some((fx, fy)));
++            overlay_ref.queue_allocate();
++        });
++    }
++    {
++        let (dragged, start) = (dragged.clone(), start.clone());
++        drag.connect_drag_end(move |_g, _dx, _dy| {
++            if start.take().is_some() {
++                if let Some(p) = dragged.get() {
++                    save_dragged_position(p);
++                }
++            }
++        });
++    }
++    overlay.add_controller(drag);
++
+     window.set_child(Some(&overlay));
+ 
+     // Click-through: install an empty input region on the window's surface
+@@ -551,7 +591,7 @@ fn build_window(app: &Application, cfg: &OsdConfig, palette: Palette, state: Arc
+         state: state.clone(),
+         visible: Cell::new(true),
+         redraw: RefCell::new(None),
+-        cancel,
++        hit: card.clone(),
+         input_rect: Cell::new((0, 0, 0, 0)),
+     });
+     surface.start_redraw();
+@@ -695,8 +735,33 @@ fn apply_click_through(window: &ApplicationWindow) {
+     surface.set_input_region(Some(&empty));
+ }
+ 
+-/// Room left of and right of the card for its CSS shadow, in logical px.
+-const SHADOW_PAD: i32 = 24;
++/// File holding the dragged card position: "fx fy", fractions of the free space.
++fn dragged_position_path() -> Option<PathBuf> {
++    let base = std::env::var_os("XDG_STATE_HOME")
++        .map(PathBuf::from)
++        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
++    Some(base.join("voxtype/osd-position"))
++}
++
++fn parse_dragged_position(s: &str) -> Option<(f64, f64)> {
++    let mut it = s.split_whitespace().map(str::parse::<f64>);
++    let (fx, fy) = (it.next()?.ok()?, it.next()?.ok()?);
++    ((0.0..=1.0).contains(&fx) && (0.0..=1.0).contains(&fy)).then_some((fx, fy))
++}
++
++fn load_dragged_position() -> Option<(f64, f64)> {
++    parse_dragged_position(&std::fs::read_to_string(dragged_position_path()?).ok()?)
++}
++
++fn save_dragged_position((fx, fy): (f64, f64)) {
++    let Some(path) = dragged_position_path() else { return };
++    if let Some(dir) = path.parent() {
++        let _ = std::fs::create_dir_all(dir);
++    }
++    if let Err(e) = std::fs::write(&path, format!("{fx:.4} {fy:.4}\n")) {
++        tracing::warn!("could not save OSD position to {}: {}", path.display(), e);
++    }
++}
+ 
+ /// Recording dot and waveform bars, on a transparent area inside the card.
+ fn draw(
+@@ -834,6 +899,13 @@ fn draw_rec_dot(
+ mod tests {
+     use super::*;
+ 
++    #[test]
++    fn dragged_position_parses_only_fractions() {
++        assert_eq!(parse_dragged_position("0.25 0.9\n"), Some((0.25, 0.9)));
++        assert_eq!(parse_dragged_position("1.5 0.2"), None);
++        assert_eq!(parse_dragged_position("garbage"), None);
++    }
++
+     #[test]
+     fn frames_arriving_show_the_osd() {
+         assert_eq!(tick_decision(0.0, false), Tick::Show);
+-- 
+2.56.1
+

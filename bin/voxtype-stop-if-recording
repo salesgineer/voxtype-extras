@@ -1,0 +1,44 @@
+#!/bin/sh
+# A lone tap of Ctrl, or a tap of the keypad's Enter (`enter`). Two taps start a dictation and never
+# press Enter. While dictating, one tap finishes it and the text is typed; two also press Enter
+# (voxtype-send). Otherwise a single keypad Enter is passed on, half a second late. Tapped, then held,
+# Ctrl dictates until let go: that is voxtype-mouse-hold's.
+dir="${XDG_RUNTIME_DIR}/voxtype"
+here=$(dirname "$(readlink -f "$0")")
+key=${1:-ctrl}
+now=$(date +%s%3N)
+enter() { [ "$key" != enter ] || echo 'key enter' | dotool; } # the main Enter: it is not bound
+if [ "$key" = ctrl ]; then
+  # Ctrl+click and Ctrl+scroll end in a lone Ctrl release too: with the mouse just used, it is no tap.
+  used=$(date -r "$dir/pointer-used" +%s%3N 2>/dev/null)
+  [ $((now - ${used:-0})) -le 500 ] && exit 0
+  # Nor is the release that ends such a hold.
+  held=$(date -r "$dir/ctrl-held" +%s%3N 2>/dev/null)
+  [ $((now - ${held:-0})) -le 300 ] && exit 0
+fi
+status=$(voxtype status 2>/dev/null)
+case $status in idle | recording | transcribing) ;; *) enter; exit 0 ;; esac
+last= kind=
+read -r last kind 2>/dev/null <"$dir/$key-tap" # when the tap before this came; "stop" if it finished
+if [ $((now - ${last:-0})) -le 500 ]; then
+  rm -f "$dir/$key-tap" "$dir/enter-wait-$last"
+  [ "$kind" = stop ] && exec "$here/voxtype-send"
+  # voxtype ignores a start while it is busy with the last dictation: wait until that one is sent and
+  # typed
+  flock -w 30 "$dir/send.lock" true
+  for _ in $(seq 100); do
+    [ "$(voxtype status 2>/dev/null)" = transcribing ] || break
+    sleep 0.1
+  done
+  exec voxtype record start
+fi
+if [ "$status" = recording ]; then
+  echo "$now stop" >"$dir/$key-tap"
+  exec voxtype record stop
+fi
+echo "$now" >"$dir/$key-tap"
+# while the text is on its way, a lone Enter would send too early: it is dropped
+[ "$key" = enter ] && [ "$status" = idle ] || exit 0
+: >"$dir/enter-wait-$now" # a second tap takes it away
+# dotool takes a moment to make its keyboard: it starts with the wait, not after it
+{ sleep 0.5; rm "$dir/enter-wait-$now" 2>/dev/null && echo 'key enter'; } | dotool

@@ -1,0 +1,14 @@
+[Desktop Entry]
+Name=Voxtype Language
+Comment=Shows the active voxtype dictation language and switches it on click
+Exec=@BIN@/cosmic-ext-applet-voxtype-lang
+Terminal=false
+Type=Application
+StartupNotify=true
+NotShowIn=COSMIC
+Icon=audio-input-microphone-symbolic
+Categories=COSMIC
+Keywords=COSMIC;Applet;Dictation;Voxtype;Language;Voice;
+X-CosmicApplet=true
+X-CosmicShrinkable=true
+X-OverflowPriority=10
