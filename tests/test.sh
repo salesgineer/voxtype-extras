@@ -430,7 +430,7 @@ printf '#!/bin/sh\n' >"$tmp/bin/systemctl"
 printf '#!/bin/sh\necho "$*" >>"%s/note"\n' "$tmp" >"$tmp/bin/notify-send"
 chmod +x "$tmp/bin/systemctl" "$tmp/bin/notify-send"
 toggle() {
-  printf 'engine = "%s"\n\n[whisper]\nlanguage = "de"\n\n[cohere]\nlanguage = "en"\n' "$1" >"$tmp/cfg/voxtype/config.toml"
+  printf 'engine = "%s"  # mine\n\n[whisper]\nlanguage = "de"\n\n[cohere]\nlanguage = "en"\n' "$1" >"$tmp/cfg/voxtype/config.toml"
   rm -f "$tmp/log" "$tmp/note"
   XDG_CONFIG_HOME="$tmp/cfg" PATH="$tmp/bin:$PATH" "$here/voxtype-lang-toggle"
 }

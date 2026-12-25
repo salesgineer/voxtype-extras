@@ -64,6 +64,8 @@ cd voxtype-extras
 
 It says what it will do and asks before doing it. The helper service, popup and applet are each optional, and every `sudo` step is shown and asked separately. Files it replaces or changes are kept next to them as `*.bak-<time>`. Running it again is safe.
 
+The installer also offers to download the speech models (several GB). To do it later: `voxtype setup --download --model cohere-transcribe-03-2026-Q4_K_M.gguf`, `voxtype setup --download --model large-v3` and `voxtype setup vad`.
+
 If you already have a Voxtype config, your settings stay: it only adds the `[output.post_process]` command when you have none. Compare [config/config.example.toml](config/config.example.toml) for the rest, including `dotool_xkb_layout` for non-US keyboards.
 
 ### Second language

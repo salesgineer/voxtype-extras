@@ -63,10 +63,17 @@ setup uninstall
 ! grep -q voxtype "$keys" && grep -q my-alt "$keys" && grep -q '"mine"' "$keys" || fail 'bindings'
 [ "$(cat "$config")" = "$(cat "$tmp/config.orig")" ] || fail 'config not restored'
 cmp -s "$panel" "$tmp/panel.orig" || fail 'panel not restored'
-[ "$(cat "$eaves")" = None ] || fail 'xwayland setting not restored'
+[ ! -e "$eaves" ] || fail 'xwayland setting not restored'
 [ ! -e "$HOME/.config/systemd/user/voxtype-mouse-hold.service" ] || fail 'unit left'
 grep -q 'sudo rm -f' "$tmp/calls" || fail 'system files left'
 setup uninstall
+
+# COSMIC's written-out "off" is offered too, keeps pointer, and comes back
+mkdir -p "${eaves%/*}"; printf '(\n    keyboard: None,\n    pointer: true,\n)' >"$eaves"; cp "$eaves" "$tmp/eaves.orig"
+setup
+grep -q 'keyboard: Modifiers' "$eaves" && grep -q 'pointer: true' "$eaves" || fail 'xwayland setting not turned on'
+setup uninstall
+cmp -s "$eaves" "$tmp/eaves.orig" || fail 'xwayland setting not restored from the struct'
 
 # a fresh machine gets the example config
 rm -rf "$HOME"; mkdir -p "$cosmic"

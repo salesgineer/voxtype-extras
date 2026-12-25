@@ -222,10 +222,12 @@ def install_helper(state):
         if "wheel" not in subprocess.run(["id", "-nG"], capture_output=True, text=True).stdout.split():
             print("  ! the rule gives the 'wheel' group access and you are not in it")
     seen = EAVESDROP.read_text().strip() if EAVESDROP.exists() else None
-    if seen in (None, "None") and ask(
+    off = seen is None or re.search(r"(^|keyboard:\s*)None\b", seen)
+    if off and ask(
             "\nHolding Ctrl and tapping the left Alt need COSMIC to show XWayland the modifier keys.\n"
             "Every X11 program can then see them too. Turn that on?"):
-        edit(EAVESDROP, "(keyboard: Modifiers, pointer: false)")
+        new, found = re.subn(r"keyboard:\s*None\b", "keyboard: Modifiers", seen or "")
+        edit(EAVESDROP, new if found else "(keyboard: Modifiers, pointer: false)")
         state["eavesdrop_before"] = seen
     run("systemctl", "--user", "daemon-reload")
     run("systemctl", "--user", "enable", "voxtype-mouse-hold")
@@ -361,7 +363,11 @@ def uninstall():
     for name in SCRIPTS:
         remove(BIN / name, (REPO / "bin" / name).read_bytes())
     if "eavesdrop_before" in state:
-        edit(EAVESDROP, state.pop("eavesdrop_before") or "None")
+        before = state.pop("eavesdrop_before")
+        if before is None:  # there was no file
+            EAVESDROP.unlink(missing_ok=True)
+        else:
+            edit(EAVESDROP, before)
     if PANEL.exists():
         edit(PANEL, re.sub(rf'\n?[ \t]*"{re.escape(APP_ID)}",?', "", PANEL.read_text()))
     for path in (APPLET, DESKTOP):

@@ -3,7 +3,7 @@
 # The second language is `language` under [whisper] in voxtype's config.toml; Latvian (lv) is the example.
 set -eu
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/config.toml"
-engine=$(sed -n 's/^engine = "\([^"]*\)"$/\1/p' "$cfg" | head -n1)
+engine=$(sed -n 's/^engine = "\([^"]*\)".*/\1/p' "$cfg" | head -n1)
 
 if [ "$engine" = "cohere" ]; then
   voxtype config select-model whisper large-v3 >/dev/null
