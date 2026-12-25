@@ -59,7 +59,11 @@ def ask(question):
 
 def run(*command, **options):
     print("  $", shlex.join(map(str, command)))
-    ok = subprocess.run(list(map(str, command)), **options).returncode == 0
+    try:
+        ok = subprocess.run(list(map(str, command)), **options).returncode == 0
+    except FileNotFoundError:
+        print("  ! not installed:", command[0])
+        return False
     if not ok:
         print("  ! that command failed")
     return ok
@@ -368,13 +372,15 @@ def uninstall():
     if files and sudo("Remove the system files this installed", ["rm", "-f", *files]):
         del state["sudo_files"]
     orig = Path(f"{OSD}.orig")
-    if state.get("osd_sha") and orig.exists():
-        # only our own build is replaced: after a voxtype update the popup is already the stock one
-        ours = sha(OSD) == state["osd_sha"]
-        if sudo("Put voxtype's own popup back" if ours else "Remove the old popup's backup",
-                ["mv", orig, OSD] if ours else ["rm", "-f", orig]):
-            del state["osd_sha"]
-    else:
+    ours = state.get("osd_sha") and sha(OSD) == state["osd_sha"]
+    step = None
+    if ours and orig.exists():
+        step = "Put voxtype's own popup back", ["mv", orig, OSD]
+    elif ours:
+        step = "Remove the patched popup (there was none before it)", ["rm", "-f", OSD]
+    elif state.get("osd_sha") and orig.exists():  # a voxtype update already put the stock popup back
+        step = "Remove the old popup's backup", ["rm", "-f", orig]
+    if not step or sudo(*step):
         state.pop("osd_sha", None)
     if state.get("sudo_files") or state.get("osd_sha"):
         save_state(state)  # a declined sudo step can be run again

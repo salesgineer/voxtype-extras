@@ -73,4 +73,14 @@ rm -rf "$HOME"; mkdir -p "$cosmic"
 setup
 grep -q "command = \"$HOME/.local/bin/voxtype-copy-clipboard\"" "$config" || fail 'example config'
 python3 -c 'import sys, tomllib; tomllib.load(open(sys.argv[1], "rb"))' "$config" || fail 'config is not TOML'
+
+# without a stock popup, uninstall still removes ours; a missing cargo does not stop the install
+rm -rf "$HOME" "$VOXTYPE_OSD_PATH"; mkdir -p "$cosmic"
+stub sudo "echo \"sudo \$*\" >>\"$tmp/calls\"; [ \"\$1\" != install ] || case \$4 in \"$VOXTYPE_OSD_PATH\") cp \"\$3\" \"\$4\" ;; esac"
+setup
+: >"$tmp/calls"
+setup uninstall
+grep -q "sudo rm -f $VOXTYPE_OSD_PATH$" "$tmp/calls" || fail 'patched popup left'
+python3 -c 'import runpy, sys; assert runpy.run_path(sys.argv[1])["run"]("no-such-tool-here") is False' "$repo/install.py" >/dev/null ||
+  fail 'a missing tool stops the installer'
 echo ok
