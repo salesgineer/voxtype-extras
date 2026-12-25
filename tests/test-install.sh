@@ -25,7 +25,7 @@ panel="$cosmic/com.system76.CosmicPanel.Panel/v1/plugins_center"
 eaves="$cosmic/com.system76.CosmicComp/v1/xwayland_eavesdropping"
 config="$HOME/.config/voxtype/config.toml"
 mkdir -p "${keys%/*}" "${panel%/*}" "${config%/*}" "$HOME/.local/bin"
-printf '{\n    (modifiers: [Super], key: "v"): Spawn("mine"),\n    (modifiers: [Alt]): Spawn("my-alt"),\n}\n' >"$keys"
+printf '{\n    (modifiers: [Super], key: "v"): Spawn("mine"),\n    (modifiers: [Alt]): Spawn("my-alt"),\n    (modifiers: [Ctrl, Alt], key: "space", description: Some("Mine (old)")): Spawn("my-lang"),\n}\n' >"$keys"
 printf 'Some([\n    "other",\n])\n' >"$panel"
 printf 'engine = "whisper"\n\n[output]\ndriver_order = ["dotool"]\n' >"$config"
 echo 'my own script' >"$tmp/mine"
@@ -44,6 +44,7 @@ grep -q 'engine = "whisper"' "$config" && grep -q "$HOME/.local/bin/voxtype-copy
 ls "$config".bak-* >/dev/null || fail 'no config backup'
 grep -q "Spawn(\"$HOME/.local/bin/voxtype-stop-if-recording\")" "$keys" || fail 'no lone Ctrl binding'
 grep -q my-alt "$keys" && ! grep -q 'voxtype-send --alt' "$keys" || fail 'took over a key in use'
+grep -q my-lang "$keys" && ! grep -q 'voxtype-lang-toggle' "$keys" || fail 'took over a described key'
 grep -q "Exec=$HOME/.local/bin/" "$HOME"/.local/share/applications/*.desktop || fail 'desktop path'
 ! grep -rq '@BIN@' "$HOME" || fail 'unfilled placeholder'
 grep -q 'sudo install -m755' "$tmp/calls" || fail 'popup not installed'

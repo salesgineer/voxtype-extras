@@ -146,6 +146,10 @@ log ''
 escape on
 escape delete
 log 'key k:83;'
+mv "$keys" "$tmp/dotfile" && ln -s "$tmp/dotfile" "$keys"
+escape on
+[ -L "$keys" ] || { echo 'FAIL: a linked shortcuts file was replaced'; exit 1; }
+rm "$keys" && mv "$tmp/dotfile" "$keys"
 printf '{\n    (\n        modifiers: [],\n        key: "Escape",\n    ): Spawn("/x/voxtype-escape"),\n    (\n        modifiers: [],\n        key: "KP_Delete",\n    ): Spawn("/x/voxtype-escape delete"),\n}\n' >"$keys"
 escape off
 ! grep -q voxtype-escape "$keys" || { echo 'FAIL: the binding COSMIC rewrote stayed'; exit 1; }

@@ -88,6 +88,7 @@ It removes the scripts, bindings, helper service, popup and applet. Your Voxtype
 - Terminals get Ctrl+Shift+V. If yours is not in `TERMINALS` in `bin/voxtype-send`, add its app id.
 - Ctrl+click, Ctrl+scroll and Alt+drag count as taps for COSMIC. With the helper service and the HyperX mouse they are recognised and ignored; with a touchpad or another mouse they are not.
 - To see held Ctrl and left Alt, COSMIC has to show XWayland the modifier keys. Every X11 program can then see those too. The installer asks first.
+- The patched popup remembers where you dragged it in `~/.local/state/voxtype/osd-position`, which overrides the `[osd]` position. Delete the file and restart voxtype to reset it; uninstall leaves it.
 - Text that has started typing cannot be cancelled.
 - The patched popup is replaced by the stock one at every Voxtype update; run the installer again. The patch is for Voxtype 1.3.2 and 1.4.0.
 - The bindings and scripts are fixed to `~/.local/bin` and `~/.config/cosmic`.

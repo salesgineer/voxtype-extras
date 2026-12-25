@@ -45,7 +45,8 @@ BINDINGS = (
     ("", "KP_Enter", "voxtype-stop-if-recording enter", False),
     ("Alt", "", "voxtype-send --alt", True),
 )
-ENTRY = r'\(\s*modifiers: \[([^\]]*)\]\s*,?\s*(?:key: "([^"]*)",?\s*)?\)\s*:'
+ENTRY = (r'\(\s*modifiers: \[([^\]]*)\]\s*,?\s*(?:key: "([^"]*)",?\s*)?'
+         r'(?:(?:description|keycode): (?:Some\("(?:\\.|[^"\\])*"\)|Some\(\d+\)|None|\d+),?\s*)*\)\s*:')
 
 
 def ask(question):
@@ -65,11 +66,11 @@ def run(*command, **options):
 
 
 def sudo(why, *commands):
-    """One question for one sudo step."""
+    """One question for one sudo step. None if declined, else whether every command worked."""
     print("\n" + why)
     for command in commands:
         print("    sudo", shlex.join(map(str, command)))
-    return ask("Run this with sudo?") and all(run("sudo", *command) for command in commands)
+    return all(run("sudo", *command) for command in commands) if ask("Run this with sudo?") else None
 
 
 def load_state():
@@ -179,14 +180,20 @@ def remove_post_process():
     edit(CONFIG, re.sub(section, lambda m: "" if ours in m[0] else m[0], CONFIG.read_text()))
 
 
+def record(state, target):
+    """Note a system file as ours, for uninstall."""
+    if str(target) not in state.setdefault("sudo_files", []):
+        state["sudo_files"].append(str(target))
+
+
 def install_udev(state, name, target, trigger):
     source, target = REPO / "system" / name, Path(target)
     if target.exists() and target.read_bytes() == source.read_bytes():
         return
     keep = [["cp", target, backup_name(target)]] if target.exists() else []
     if sudo(f"udev rule {target}", *keep, ["install", "-m644", source, target],
-            ["udevadm", "control", "--reload"], ["udevadm", "trigger", "--action=add", trigger]):
-        state.setdefault("sudo_files", []).append(str(target))
+            ["udevadm", "control", "--reload"], ["udevadm", "trigger", "--action=add", trigger]) is not None:
+        record(state, target)  # even if a later command failed: rm -f does not mind a missing file
 
 
 def install_uinput(state):
@@ -197,8 +204,8 @@ def install_uinput(state):
         file.write("uinput\n")
         file.flush()
         if sudo("dotool types through /dev/uinput: load that module at boot",
-                ["install", "-m644", file.name, modules], ["modprobe", "uinput"]):
-            state.setdefault("sudo_files", []).append(modules)
+                ["install", "-m644", file.name, modules], ["modprobe", "uinput"]) is not None:
+            record(state, modules)
     install_udev(state, "70-uinput-uaccess.rules", "/etc/udev/rules.d/70-voxtype-uinput.rules",
                  "--name-match=uinput")
 
@@ -243,11 +250,13 @@ def install_popup(state):
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "voxtype"
         built = source / "target/release/voxtype-osd-gtk4"
+        env = dict(os.environ, CARGO_TARGET_DIR=str(source / "target"))
         if not (run("git", "clone", "--depth", "1", "--branch", "v" + version,
                     "https://github.com/peteonrails/voxtype", source)
                 and run("git", "-C", source, "apply", REPO / "osd/osd.patch")
                 and run("cargo", "build", "--release", "--features", "osd-gtk4",
-                        "--bin", "voxtype-osd-gtk4", cwd=source)):
+                        "--bin", "voxtype-osd-gtk4", cwd=source, env=env)
+                and built.exists()):
             return
         keep = [["cp", OSD, f"{OSD}.orig"]] if OSD.exists() and sha(OSD) != state.get("osd_sha") else []
         new = sha(built)
@@ -358,11 +367,16 @@ def uninstall():
     files = state.get("sudo_files", [])
     if files and sudo("Remove the system files this installed", ["rm", "-f", *files]):
         del state["sudo_files"]
-    # only our own build: after a voxtype update the popup is already the stock one
-    if state.get("osd_sha") and sha(OSD) == state["osd_sha"] and Path(f"{OSD}.orig").exists():
-        if sudo("Put voxtype's own popup back", ["mv", f"{OSD}.orig", OSD]):
+    orig = Path(f"{OSD}.orig")
+    if state.get("osd_sha") and orig.exists():
+        # only our own build is replaced: after a voxtype update the popup is already the stock one
+        ours = sha(OSD) == state["osd_sha"]
+        if sudo("Put voxtype's own popup back" if ours else "Remove the old popup's backup",
+                ["mv", orig, OSD] if ours else ["rm", "-f", orig]):
             del state["osd_sha"]
-    if state.get("sudo_files") or state.get("osd_sha") and sha(OSD) == state["osd_sha"]:
+    else:
+        state.pop("osd_sha", None)
+    if state.get("sudo_files") or state.get("osd_sha"):
         save_state(state)  # a declined sudo step can be run again
     else:
         STATE.unlink(missing_ok=True)

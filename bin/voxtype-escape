@@ -26,7 +26,8 @@ OURS = re.compile(r'[ \t]*\(\s*modifiers: \[\s*\],\s*key: "(?:%s)",?\s*\): Spawn
 
 def bind(on):
     """Add or remove the bindings; whether the file had any."""
-    with open(FILE) as file:
+    path = os.path.realpath(FILE)  # a linked dotfile stays a link
+    with open(path) as file:
         text = file.read()
     new = bare = OURS.sub("", text)
     if on:
@@ -34,9 +35,9 @@ def bind(on):
         head = bare[:end].rstrip()
         new = head + ("" if head.endswith(("{", ",")) else ",") + "\n" + LINES + bare[end:]
     if new != text:  # replaced in one step, so COSMIC never reads half a file
-        with open(FILE + ".voxtype", "w") as file:
+        with open(path + ".voxtype", "w") as file:
             file.write(new)
-        os.replace(FILE + ".voxtype", FILE)
+        os.replace(path + ".voxtype", path)
     return bare != text
 
 

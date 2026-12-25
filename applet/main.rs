@@ -93,7 +93,8 @@ impl cosmic::Application for VoxtypeLangApplet {
             Message::Toggle => {
                 let script = PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
                     .join(".local/bin/voxtype-lang-toggle");
-                let _ = Command::new(script).spawn();
+                // waited for on a thread, so no zombie stays behind
+                std::thread::spawn(move || Command::new(script).status());
             }
         }
         Task::none()
